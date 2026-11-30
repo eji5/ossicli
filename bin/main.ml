@@ -1,0 +1,1 @@
+let () = Ossicli.Cli.main ()

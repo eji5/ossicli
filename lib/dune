@@ -1,0 +1,26 @@
+(library
+ (name ossicli)
+ (libraries
+  unix
+  threads.posix
+  yojson
+  cmdliner
+  uutf
+  (select
+   tui.ml
+   from
+   (notty-community notty-community.unix -> tui.notty.ml)
+   (-> tui.unsupported.ml))))
+
+; Embed the agent skill so `ossicli skill` can print or install it.
+
+(rule
+ (target skill_md.ml)
+ (deps ../skills/ossicli/SKILL.md)
+ (action
+  (with-stdout-to
+   %{target}
+   (progn
+    (echo "let contents = {skill_md|")
+    (cat %{deps})
+    (echo "|skill_md}\n")))))

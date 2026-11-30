@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build a release for
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  nix:
+    name: build / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-linux }
+          - { os: ubuntu-24.04-arm, target: aarch64-linux }
+          - { os: macos-15, target: aarch64-darwin }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: cachix/install-nix-action@v31
+      # Linux: fully static musl binary. macOS: links only /usr/lib/libSystem.
+      - run: nix build -L .#release
+      - name: Verify the binary is self-contained
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            file result/bin/ossicli | tee /dev/stderr | grep -q 'statically linked'
+          else
+            otool -L result/bin/ossicli | tee /dev/stderr | grep -v ':$' | grep -qv '^\s*/usr/lib/' && exit 1 || true
+          fi
+      - name: Package
+        run: |
+          mkdir -p dist pkg
+          cp result/bin/ossicli pkg/ossicli
+          chmod 755 pkg/ossicli
+          tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  opam:
+    name: build / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: x86_64-darwin, profile: release, exe: ossicli }
+          - { os: windows-latest, target: x86_64-windows, profile: static, exe: ossicli.exe }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5
+      - run: opam install . --deps-only --with-test
+      - run: opam exec -- dune build --profile ${{ matrix.profile }}
+      - run: opam exec -- dune test --profile ${{ matrix.profile }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist pkg
+          cp "_build/install/default/bin/${{ matrix.exe }}" pkg/
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd pkg && 7z a "../dist/ossicli-${TAG}-${{ matrix.target }}.zip" ossicli.exe)
+          else
+            chmod 755 pkg/ossicli
+            tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  windows-arm64:
+    name: verify / windows-11-arm
+    needs: opam
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-x86_64-windows
+      - name: Smoke test under x64 emulation
+        shell: bash
+        run: |
+          7z x ossicli-*-x86_64-windows.zip
+          ./ossicli.exe --version
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            | ./ossicli.exe mcp | grep -q '"serverInfo"'
+
+  publish:
+    name: publish GitHub release
+    needs: [nix, opam, windows-arm64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --generate-notes --verify-tag --repo "$GITHUB_REPOSITORY"
+          fi

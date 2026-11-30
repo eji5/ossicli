@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Linux and Apple Silicon build through the Nix flake.
+  nix:
+    name: nix / ${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, system: x86_64-linux }
+          - { os: ubuntu-24.04-arm, system: aarch64-linux }
+          - { os: macos-15, system: aarch64-darwin }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Flake check (build + tests)
+        run: nix flake check -L
+      - name: Formatting
+        if: matrix.system == 'x86_64-linux'
+        run: nix develop -c dune build @fmt
+      - name: Release build
+        run: nix build -L .#release
+      - name: Smoke test
+        run: |
+          ./result/bin/ossicli --version
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            | ./result/bin/ossicli mcp | grep -q '"serverInfo"'
+
+  # Intel macOS (dropped from nixpkgs) and Windows build with opam.
+  opam:
+    name: opam / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: x86_64-darwin, profile: release, exe: ossicli }
+          - { os: windows-latest, target: x86_64-windows, profile: static, exe: ossicli.exe }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5
+      - run: opam install . --deps-only --with-test
+      - run: opam exec -- dune build --profile ${{ matrix.profile }}
+      - run: opam exec -- dune test --profile ${{ matrix.profile }}
+      - name: Smoke test
+        shell: bash
+        run: ./_build/install/default/bin/${{ matrix.exe }} --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-${{ matrix.target }}
+          path: _build/install/default/bin/${{ matrix.exe }}
+          retention-days: 3
+
+  # OCaml has no native Windows-on-ARM backend yet, so the x86_64 binary is
+  # what ships there; make sure it runs under the emulation layer.
+  windows-arm64:
+    name: windows-11-arm / x86_64 binary under emulation
+    needs: opam
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-x86_64-windows
+      - name: Smoke test
+        shell: bash
+        run: |
+          ./ossicli.exe --version
+          ./ossicli.exe --help=plain | head -20
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            | ./ossicli.exe mcp | grep -q '"serverInfo"'

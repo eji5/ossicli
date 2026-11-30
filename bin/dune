@@ -1,0 +1,24 @@
+(executable
+ (name main)
+ (public_name ossicli)
+ (package ossicli)
+ (link_flags
+  (:include link_flags.sexp))
+ (libraries ossicli))
+
+; `dune build --profile static` links a self-contained executable (used for
+; the Windows release, so it does not depend on mingw runtime DLLs).
+
+(rule
+ (target link_flags.sexp)
+ (enabled_if
+  (= %{profile} static))
+ (action
+  (write-file %{target} "(-ccopt -static)")))
+
+(rule
+ (target link_flags.sexp)
+ (enabled_if
+  (<> %{profile} static))
+ (action
+  (write-file %{target} "()")))

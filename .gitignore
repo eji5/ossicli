@@ -1,0 +1,16 @@
+# Secrets — never commit or let Nix copy these into the store
+.env
+.env.*
+
+# Build artifacts
+_build/
+_opam/
+result
+result-*
+*.install
+dist/
+
+# Editors / OS
+.DS_Store
+*.swp
+.merlin
