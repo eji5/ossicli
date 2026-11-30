@@ -7,12 +7,24 @@
  (libraries ossicli))
 
 ; `dune build --profile static` links a self-contained executable (used for
-; the Windows release, so it does not depend on mingw runtime DLLs).
+; the Windows release, so it does not depend on mingw runtime DLLs). On
+; Windows the linker is flexlink, which forwards gcc options via "-link".
 
 (rule
  (target link_flags.sexp)
  (enabled_if
-  (= %{profile} static))
+  (and
+   (= %{profile} static)
+   (= %{os_type} Win32)))
+ (action
+  (write-file %{target} "(-ccopt \"-link -static\")")))
+
+(rule
+ (target link_flags.sexp)
+ (enabled_if
+  (and
+   (= %{profile} static)
+   (<> %{os_type} Win32)))
  (action
   (write-file %{target} "(-ccopt -static)")))
 
