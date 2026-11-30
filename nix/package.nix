@@ -72,6 +72,7 @@ ocamlPackages.buildDunePackage {
   meta = {
     description = "CLI, TUI, MCP server and S3 gateway for the doggo.ninja file host";
     mainProgram = "ossicli";
+    license = lib.licenses.unlicense;
     platforms = lib.platforms.unix;
   };
 }

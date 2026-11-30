@@ -6,6 +6,7 @@ description:
   "ossicli is a single binary with four modes for doggo.ninja: a scriptable CLI, an interactive terminal UI, a Model Context Protocol (MCP) server for AI agents, and an S3-compatible gateway for S3 tools such as rclone."
 maintainer: ["ossicli contributors"]
 authors: ["ossicli contributors"]
+license: "Unlicense"
 homepage: "https://github.com/eji5/ossicli"
 bug-reports: "https://github.com/eji5/ossicli/issues"
 depends: [

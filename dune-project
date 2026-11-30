@@ -9,6 +9,8 @@
 (source
  (github eji5/ossicli))
 
+(license Unlicense)
+
 (authors "ossicli contributors")
 
 (maintainers "ossicli contributors")

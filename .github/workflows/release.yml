@@ -49,7 +49,8 @@ jobs:
           mkdir -p dist pkg
           cp result/bin/ossicli pkg/ossicli
           chmod 755 pkg/ossicli
-          tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli
+          cp LICENSE pkg/
+          tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -81,11 +82,12 @@ jobs:
         run: |
           mkdir -p dist pkg
           cp "_build/install/default/bin/${{ matrix.exe }}" pkg/
+          cp LICENSE pkg/
           if [ "$RUNNER_OS" = Windows ]; then
-            (cd pkg && 7z a "../dist/ossicli-${TAG}-${{ matrix.target }}.zip" ossicli.exe)
+            (cd pkg && 7z a "../dist/ossicli-${TAG}-${{ matrix.target }}.zip" ossicli.exe LICENSE)
           else
             chmod 755 pkg/ossicli
-            tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli
+            tar -C pkg -czf "dist/ossicli-${TAG}-${{ matrix.target }}.tar.gz" ossicli LICENSE
           fi
       - uses: actions/upload-artifact@v4
         with:

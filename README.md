@@ -350,3 +350,7 @@ with `SHA256SUMS`.
 
 x86_64-darwin isn't in the flake because nixpkgs dropped it in 26.11; its release
 binary is built with opam instead.
+
+## License
+
+[The Unlicense](LICENSE): ossicli is released into the public domain.
