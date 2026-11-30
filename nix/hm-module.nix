@@ -69,7 +69,7 @@ let
 in
 {
   options.programs.ossicli = {
-    enable = mkEnableOption "ossicli, the doggo.ninja CLI, TUI and MCP server";
+    enable = mkEnableOption "ossicli, the doggo.ninja CLI, TUI, MCP server and S3 gateway";
 
     package = mkOption {
       type = types.package;

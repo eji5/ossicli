@@ -1303,7 +1303,7 @@ let main () =
   in
   let info =
     Cmd.info "ossicli" ~version:Version.v ~exits
-      ~doc:"doggo.ninja from your terminal: CLI, TUI and MCP server"
+      ~doc:"doggo.ninja from your terminal: CLI, TUI, MCP server and S3 gateway"
       ~man:
         ([
            `S Manpage.s_description;

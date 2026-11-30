@@ -5,8 +5,8 @@ description: Upload, list, inspect, download, replace and delete files on doggo.
 
 # ossicli: doggo.ninja from agents
 
-`ossicli` is one binary with three modes: a CLI, a terminal UI, and an MCP server
-(`ossicli mcp`). Prefer the MCP tools when they are available: `upload_file`,
+`ossicli` is one binary with four modes: a CLI, a terminal UI, an MCP server
+(`ossicli mcp`) and an S3 gateway (`ossicli s3`). Prefer the MCP tools when they are available: `upload_file`,
 `list_files` and so on, which your client may show prefixed with the server name
 (e.g. `mcp__ossicli__upload_file`). Otherwise run the CLI with `--json`.
 

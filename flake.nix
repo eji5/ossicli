@@ -1,5 +1,5 @@
 {
-  description = "ossicli: CLI, TUI and MCP server for the doggo.ninja file host";
+  description = "ossicli: CLI, TUI, MCP server and S3 gateway for the doggo.ninja file host";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 

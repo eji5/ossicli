@@ -70,7 +70,7 @@ ocamlPackages.buildDunePackage {
   '';
 
   meta = {
-    description = "CLI, TUI and MCP server for the doggo.ninja file host";
+    description = "CLI, TUI, MCP server and S3 gateway for the doggo.ninja file host";
     mainProgram = "ossicli";
     platforms = lib.platforms.unix;
   };

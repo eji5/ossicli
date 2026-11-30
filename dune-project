@@ -15,9 +15,9 @@
 
 (package
  (name ossicli)
- (synopsis "CLI, TUI and MCP server for the doggo.ninja file host")
+ (synopsis "CLI, TUI, MCP server and S3 gateway for the doggo.ninja file host")
  (description
-  "ossicli is a single binary with three modes for doggo.ninja: a scriptable CLI, an interactive terminal UI, and a Model Context Protocol (MCP) server for AI agents.")
+  "ossicli is a single binary with four modes for doggo.ninja: a scriptable CLI, an interactive terminal UI, a Model Context Protocol (MCP) server for AI agents, and an S3-compatible gateway for S3 tools such as rclone.")
  (depends
   (ocaml
    (>= 5.1))

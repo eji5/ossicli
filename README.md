@@ -1,7 +1,7 @@
 # ossicli
 
 A client for [doggo.ninja](https://doggo.ninja), Kognise's file host, written in
-OCaml. One binary, three modes:
+OCaml. One binary, four modes:
 
 | Mode | Start it with | For |
 | --- | --- | --- |
