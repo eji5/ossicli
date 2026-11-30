@@ -38,7 +38,11 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             file result/bin/ossicli | tee /dev/stderr | grep -q 'statically linked'
           else
-            otool -L result/bin/ossicli | tee /dev/stderr | grep -v ':$' | grep -qv '^\s*/usr/lib/' && exit 1 || true
+            otool -L result/bin/ossicli | tee /dev/stderr
+            if otool -L result/bin/ossicli | tail -n +2 | awk '{print $1}' | grep -v '^/usr/lib/' | grep -q .; then
+              echo "::error::the macOS binary links libraries outside /usr/lib"
+              exit 1
+            fi
           fi
       - name: Package
         run: |
@@ -96,10 +100,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release-x86_64-windows
+      - name: Unpack
+        shell: pwsh
+        run: Get-ChildItem ossicli-*-x86_64-windows.zip | Expand-Archive -DestinationPath .
       - name: Smoke test under x64 emulation
         shell: bash
         run: |
-          7z x ossicli-*-x86_64-windows.zip
           ./ossicli.exe --version
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
             | ./ossicli.exe mcp | grep -q '"serverInfo"'
@@ -117,7 +123,7 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
