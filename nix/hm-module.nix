@@ -29,6 +29,24 @@ let
 
   configDir = "${config.xdg.configHome}/ossicli";
 
+  package =
+    if cfg.previewTools != [ ] && cfg.package ? override then
+      cfg.package.override { extraTools = cfg.previewTools; }
+    else
+      cfg.package;
+
+  s3Command = [
+    "${package}/bin/ossicli"
+    "s3"
+    "serve"
+    "--listen"
+    cfg.s3.listen
+    "--bucket"
+    cfg.s3.bucket
+  ]
+  ++ lib.optional cfg.s3.readOnly "--read-only"
+  ++ cfg.s3.extraArgs;
+
   # Global skill directories, relative to $HOME.
   skillDirs = {
     claude = ".claude/skills";
@@ -107,6 +125,35 @@ in
       '';
     };
 
+    s3 = {
+      enable = mkEnableOption ''
+        the ossicli S3 gateway as a background service (a launchd agent on macOS, a
+        systemd user service on Linux). Run `ossicli s3 credentials` for the keys and
+        client setup. The service can't prompt, so the token must not need a passphrase
+      '';
+      listen = mkOption {
+        type = types.str;
+        default = "127.0.0.1:9000";
+        description = "Address the gateway listens on.";
+      };
+      bucket = mkOption {
+        type = types.str;
+        default = "doggo";
+        description = "Name of the single bucket the gateway exposes.";
+      };
+      readOnly = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Reject uploads, overwrites and deletes.";
+      };
+      extraArgs = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "--quiet" ];
+        description = "Extra arguments for `ossicli s3 serve`.";
+      };
+    };
+
     apiUrl = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -145,15 +192,29 @@ in
       }
     ];
 
-    home.packages = [
-      (
-        if cfg.previewTools != [ ] && cfg.package ? override then
-          cfg.package.override { extraTools = cfg.previewTools; }
-        else
-          cfg.package
-      )
-    ]
-    ++ lib.optionals (!(cfg.package ? override)) cfg.previewTools;
+    home.packages = [ package ] ++ lib.optionals (!(cfg.package ? override)) cfg.previewTools;
+
+    # The S3 gateway as a background service.
+    systemd.user.services.ossicli-s3 = mkIf (cfg.s3.enable && pkgs.stdenv.hostPlatform.isLinux) {
+      Unit.Description = "ossicli S3 gateway for doggo.ninja";
+      Service = {
+        ExecStart = lib.escapeShellArgs s3Command;
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+
+    launchd.agents.ossicli-s3 = mkIf (cfg.s3.enable && pkgs.stdenv.hostPlatform.isDarwin) {
+      enable = true;
+      config = {
+        ProgramArguments = s3Command;
+        RunAtLoad = true;
+        KeepAlive = true;
+        StandardOutPath = "${config.home.homeDirectory}/Library/Logs/ossicli-s3.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/ossicli-s3.log";
+      };
+    };
 
     # Contains no secrets (only pointers), so a read-only store symlink is fine.
     # ossicli still refuses to use it if anyone else could modify it.
@@ -171,7 +232,7 @@ in
     home.file = lib.listToAttrs (
       map (agent: {
         name = "${skillDirs.${agent}}/ossicli/SKILL.md";
-        value.source = "${cfg.package}/share/ossicli/skills/ossicli/SKILL.md";
+        value.source = "${package}/share/ossicli/skills/ossicli/SKILL.md";
       }) cfg.skill.agents
     );
   };

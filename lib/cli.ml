@@ -1053,6 +1053,213 @@ let skill_cmd =
           Antigravity.")
     [ skill_install_cmd; skill_uninstall_cmd; skill_status_cmd ]
 
+(* ---------- S3 gateway ---------- *)
+
+let listen_arg =
+  Arg.(
+    value & opt string "127.0.0.1:9000"
+    & info [ "l"; "listen" ] ~docv:"HOST:PORT" ~doc:"Address to listen on.")
+
+let bucket_arg =
+  Arg.(
+    value & opt string "doggo"
+    & info [ "bucket" ] ~docv:"NAME" ~doc:"Bucket name to expose.")
+
+let s3_snippets ~endpoint ~bucket (c : Sigv4.credentials) =
+  let ak = c.access_key and sk = c.secret_key in
+  [
+    ( "rclone",
+      [
+        Printf.sprintf
+          "rclone config create doggo s3 provider=Other endpoint=%s access_key_id=%s \\\n\
+          \    secret_access_key=%s force_path_style=true no_check_bucket=true"
+          endpoint ak sk;
+        Printf.sprintf "rclone ls doggo:%s" bucket;
+        Printf.sprintf "rclone mount doggo:%s ~/doggo --vfs-cache-mode writes   # FUSE"
+          bucket;
+      ] );
+    ( "aws-cli",
+      [
+        Printf.sprintf
+          "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s aws --endpoint-url %s --region \
+           us-east-1 s3 ls s3://%s/"
+          ak sk endpoint bucket;
+      ] );
+    ( "s3fs",
+      [
+        Printf.sprintf "echo %s:%s > ~/.passwd-s3fs && chmod 600 ~/.passwd-s3fs" ak sk;
+        Printf.sprintf
+          "s3fs %s ~/doggo -o url=%s -o use_path_request_style -o \
+           passwd_file=~/.passwd-s3fs -o umask=022"
+          bucket endpoint;
+      ] );
+    ( "mountpoint-s3",
+      [
+        Printf.sprintf
+          "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s mount-s3 %s ~/doggo \
+           --endpoint-url %s --force-path-style"
+          ak sk bucket endpoint;
+      ] );
+  ]
+
+let endpoint_of_listen listen =
+  match Httpd.parse_listen listen with
+  | Ok (addr, port) ->
+      let host = Unix.string_of_inet_addr addr in
+      let host = if String.contains host ':' then "[" ^ host ^ "]" else host in
+      Printf.sprintf "http://%s:%d" host port
+  | Error _ -> "http://" ^ listen
+
+let s3_serve_term =
+  let no_auth =
+    Arg.(
+      value & flag
+      & info [ "no-auth" ]
+          ~doc:
+            "Accept unsigned requests. Only allowed on loopback addresses; any local \
+             user or process could then use your token through the gateway.")
+  in
+  let read_only =
+    Arg.(
+      value & flag & info [ "read-only" ] ~doc:"Reject uploads, overwrites and deletes.")
+  in
+  let ttl =
+    Arg.(
+      value & opt float 15.
+      & info [ "cache-ttl" ] ~docv:"SECONDS"
+          ~doc:
+            "How long a listing of your files is reused before asking doggo.ninja again.")
+  in
+  let quiet = Arg.(value & flag & info [ "q"; "quiet" ] ~doc:"Don't log requests.") in
+  let run listen bucket no_auth read_only ttl quiet =
+    match Httpd.parse_listen listen with
+    | Error e -> report_error e
+    | Ok (addr, port) when no_auth && not (Httpd.is_loopback addr) ->
+        ignore (addr, port);
+        report_error "refusing to serve without authentication on a non-loopback address"
+    | Ok (addr, port) -> (
+        let creds =
+          if no_auth then Ok None
+          else Result.map (fun (c, _) -> Some c) (S3.load_credentials ~create:true)
+        in
+        match creds with
+        | Error e -> report_error e
+        | Ok creds ->
+            with_api (fun api ->
+                let log =
+                  if quiet then None
+                  else Some (fun line -> prerr_endline (paint "2" line))
+                in
+                match S3.create ?log ~read_only ~ttl ~bucket ~creds api with
+                | Error e -> report_error e
+                | Ok gw -> (
+                    ignore (Thread.create S3.prune gw);
+                    let ready actual_port =
+                      let endpoint =
+                        endpoint_of_listen
+                          (Printf.sprintf "%s:%d"
+                             (Unix.string_of_inet_addr addr)
+                             actual_port)
+                      in
+                      ok "S3 gateway for doggo.ninja at %s (bucket %S%s)" endpoint bucket
+                        (if read_only then ", read-only" else "");
+                      (match creds with
+                      | Some c ->
+                          info
+                            "  access key %s; run `ossicli s3 credentials` for the \
+                             secret and client setup"
+                            c.access_key
+                      | None ->
+                          info "  %s" (paint "33" "authentication disabled (--no-auth)"));
+                      info
+                        "  objects are your files by name; anything written here is \
+                         PUBLIC on doggo.ninja";
+                      info "  Ctrl-C to stop"
+                    in
+                    match Httpd.serve ~addr ~port ~ready (S3.handle gw) with
+                    | Ok () -> exit_ok
+                    | Error e -> report_error e)))
+  in
+  Term.(const run $ listen_arg $ bucket_arg $ no_auth $ read_only $ ttl $ quiet)
+
+let s3_serve_cmd =
+  Cmd.v
+    (Cmd.info "serve" ~doc:"Run the S3-compatible gateway (the default for `ossicli s3`).")
+    s3_serve_term
+
+let s3_credentials_cmd =
+  let rotate =
+    Arg.(value & flag & info [ "rotate" ] ~doc:"Replace the credentials with new ones.")
+  in
+  let run listen bucket rotate json =
+    (if rotate then try Sys.remove (S3.credentials_path ()) with Sys_error _ -> ());
+    match S3.load_credentials ~create:true with
+    | Error e -> report_error e
+    | Ok (c, source) ->
+        let endpoint = endpoint_of_listen listen in
+        let where =
+          match source with
+          | `Env -> "$OSSICLI_S3_ACCESS_KEY / $OSSICLI_S3_SECRET_KEY"
+          | `File p -> p ^ " (mode 600)"
+          | `Created p -> p ^ " (just created, mode 600)"
+        in
+        (if json then
+           print_json
+             (`Assoc
+                [
+                  ("endpoint", `String endpoint);
+                  ("bucket", `String bucket);
+                  ("region", `String "us-east-1");
+                  ("access_key_id", `String c.access_key);
+                  ("secret_access_key", `String c.secret_key);
+                ])
+         else
+           let row k v =
+             Printf.printf "%s  %s\n" (paint ~out:true "2" (Printf.sprintf "%-17s" k)) v
+           in
+           row "endpoint" endpoint;
+           row "bucket" bucket;
+           row "region" "us-east-1 (any value works)";
+           row "access key id" c.access_key;
+           row "secret access key" c.secret_key;
+           row "stored in" where;
+           List.iter
+             (fun (tool, lines) ->
+               Printf.printf "\n%s\n" (paint ~out:true "1" tool);
+               List.iter (fun l -> Printf.printf "  %s\n" l) lines)
+             (s3_snippets ~endpoint ~bucket c));
+        exit_ok
+  in
+  Cmd.v
+    (Cmd.info "credentials"
+       ~doc:"Show (or create) the gateway's S3 credentials and client setup.")
+    Term.(const run $ listen_arg $ bucket_arg $ rotate $ json_arg)
+
+let s3_cmd =
+  Cmd.group ~default:s3_serve_term
+    (Cmd.info "s3"
+       ~doc:
+         "Serve your files over an S3-compatible API (for rclone, FUSE mounts, aws-cli, \
+          ...)."
+       ~man:
+         [
+           `S Manpage.s_description;
+           `P
+             "Runs a local S3 endpoint backed by doggo.ninja, so tools that speak S3 can \
+              use your files: rclone (including $(b,rclone mount) for a FUSE \
+              filesystem), aws-cli, s3fs, mountpoint-s3 and the AWS SDKs.";
+           `P
+             "Object keys are the files' original names. Overwriting a key replaces the \
+              file in place, keeping its URL; copies and renames upload a new file (new \
+              URL). Requests are authenticated with AWS Signature V4 using credentials \
+              from $(b,ossicli s3 credentials).";
+           `S Manpage.s_examples;
+           `Pre "  ossicli s3                          # serve on 127.0.0.1:9000";
+           `Pre "  ossicli s3 credentials              # keys + rclone/aws/s3fs setup";
+           `Pre "  rclone mount doggo:doggo ~/doggo --vfs-cache-mode writes";
+         ])
+    [ s3_serve_cmd; s3_credentials_cmd ]
+
 (* ---------- entry point ---------- *)
 
 let env_docs =
@@ -1125,6 +1332,7 @@ let main () =
         logout_cmd;
         tui_cmd;
         mcp_cmd;
+        s3_cmd;
         skill_cmd;
       ]
   in

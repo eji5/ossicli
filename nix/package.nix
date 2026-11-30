@@ -46,7 +46,10 @@ ocamlPackages.buildDunePackage {
 
   doCheck = !isStatic;
   checkInputs = [ ocamlPackages.alcotest ];
-  nativeCheckInputs = [ age ];
+  nativeCheckInputs = [
+    age
+    curl
+  ];
 
   # ossicli shells out to curl (HTTP) and age (token encryption). Prefer the
   # system curl, which uses the OS trust store, and fall back to the Nix

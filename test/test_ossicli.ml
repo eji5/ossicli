@@ -585,6 +585,262 @@ let test_web_login_script () =
   check_str "script" {|localStorage.setItem("token", "ab\"c\\d"); location.reload();|}
     (Cli.web_login_script "ab\"c\\d")
 
+(* ---------- S3 gateway ---------- *)
+
+let test_sha256 () =
+  let h s = Sha256.to_hex (Sha256.digest s) in
+  check_str "empty" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    (h "");
+  check_str "abc" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    (h "abc");
+  check_str "two blocks"
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    (h "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+  check_str "hmac rfc4231"
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    (Sha256.to_hex (Sha256.hmac ~key:"Jefe" "what do ya want for nothing?"))
+
+(* The "GET Object" example from the AWS S3 SigV4 documentation. *)
+let test_sigv4_aws_example () =
+  let creds =
+    { Sigv4.access_key = "AKIAIOSFODNN7EXAMPLE";
+      secret_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+  in
+  let req signature =
+    { Sigv4.meth = "GET"; raw_path = "/test.txt"; query = [];
+      headers =
+        [ ("host", "examplebucket.s3.amazonaws.com"); ("range", "bytes=0-9");
+          ("x-amz-content-sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+          ("x-amz-date", "20130524T000000Z");
+          ( "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature="
+            ^ signature ) ] }
+  in
+  check_bool "valid" true
+    (Result.is_ok (Sigv4.verify creds (req "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")));
+  check_bool "tampered" true
+    (Sigv4.verify creds (req "00e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+     = Error Sigv4.Bad_signature)
+[@@ocamlformat "disable"]
+
+let keys_of items =
+  List.map (function S3.Key k -> "K:" ^ k | S3.Prefix p -> "P:" ^ p) items
+
+let test_s3_paginate () =
+  let keys = [| "a.txt"; "dir/x.png"; "dir/y.png"; "dir/z/w.txt"; "e.txt" |] in
+  let items, truncated, _ =
+    S3.paginate ~keys ~prefix:"" ~delimiter:"/" ~start:"" ~max_keys:1000
+  in
+  check_strs "top level" [ "K:a.txt"; "P:dir/"; "K:e.txt" ] (keys_of items);
+  check_bool "complete" false truncated;
+  let items, _, _ =
+    S3.paginate ~keys ~prefix:"dir/" ~delimiter:"/" ~start:"" ~max_keys:1000
+  in
+  check_strs "inside dir" [ "K:dir/x.png"; "K:dir/y.png"; "P:dir/z/" ] (keys_of items);
+  let p1, t1, last = S3.paginate ~keys ~prefix:"" ~delimiter:"/" ~start:"" ~max_keys:2 in
+  check_strs "page 1" [ "K:a.txt"; "P:dir/" ] (keys_of p1);
+  check_bool "truncated" true t1;
+  let p2, t2, _ =
+    S3.paginate ~keys ~prefix:"" ~delimiter:"/" ~start:(Option.get last) ~max_keys:2
+  in
+  check_strs "page 2 skips the prefix" [ "K:e.txt" ] (keys_of p2);
+  check_bool "done" false t2
+
+let test_s3_ranges () =
+  let r h = S3.parse_range (Some h) 100 in
+  check_bool "closed" true (r "bytes=0-9" = `Range (0, 9));
+  check_bool "open" true (r "bytes=90-" = `Range (90, 99));
+  check_bool "suffix" true (r "bytes=-10" = `Range (90, 99));
+  check_bool "clamped" true (r "bytes=95-200" = `Range (95, 99));
+  check_bool "past end" true (r "bytes=100-" = `Invalid);
+  check_bool "none" true (S3.parse_range None 100 = `Full)
+
+let test_s3_keys () =
+  let f sn name updated : Api.file =
+    {
+      url = "";
+      short_name = sn;
+      original_name = name;
+      mime_type = "";
+      size = 1;
+      hits = 0;
+      updated_at = updated;
+    }
+  in
+  let idx =
+    S3.build_index
+      [ f "AAA.png" "photo.png" 3.; f "BBB.png" "photo.png" 2.; f "CCC.bin" "" 1. ]
+  in
+  let key_for sn =
+    Hashtbl.fold (fun k (v : Api.file) acc -> if v.short_name = sn then k else acc) idx ""
+  in
+  check_str "newest keeps the name" "photo.png" (key_for "AAA.png");
+  check_str "older duplicate" "photo (BBB).png" (key_for "BBB.png");
+  check_str "unnamed" "CCC.bin" (key_for "CCC.bin")
+
+let string_source s =
+  let pos = ref 0 in
+  fun buf off len ->
+    let n = min len (String.length s - !pos) in
+    Bytes.blit_string s !pos buf off n;
+    pos := !pos + n;
+    n
+
+let drain_source src =
+  let b = Buffer.create 64 and buf = Bytes.create 7 in
+  let rec go () =
+    match src buf 0 7 with
+    | 0 -> Buffer.contents b
+    | n ->
+        Buffer.add_subbytes b buf 0 n;
+        go ()
+  in
+  go ()
+
+let test_aws_chunked () =
+  let body =
+    "5;chunk-signature=abc\r\n\
+     hello\r\n\
+     6;chunk-signature=def\r\n\
+    \ world\r\n\
+     0;chunk-signature=0\r\n\
+     x-amz-checksum-crc32:AAAA\r\n\
+     \r\n"
+  in
+  check_str "decoded" "hello world"
+    (drain_source (Httpd.aws_chunked_source (string_source body)))
+
+(* An in-memory stand-in for Pat and the file host. *)
+module Fake_pat = struct
+  let files : (string, string * string * float) Hashtbl.t = Hashtbl.create 8
+  let counter = ref 0
+  let lock = Mutex.create ()
+
+  let json sn =
+    let name, data, upd = Hashtbl.find files sn in
+    Printf.sprintf
+      {|{"url":"https://doggo.test/%s","shortName":"%s","originalName":%s,"mimeType":"text/plain","uncachedHits":0,"updatedAt":%.0f,"size":%d}|}
+      sn sn
+      (Yojson.Safe.to_string (`String name))
+      upd (String.length data)
+
+  let query_param url k =
+    match String.index_opt url '?' with
+    | None -> None
+    | Some i ->
+        List.assoc_opt k
+          (Sigv4.parse_query (String.sub url (i + 1) (String.length url - i - 1)))
+
+  let path url =
+    let u =
+      match String.index_opt url '?' with Some i -> String.sub url 0 i | None -> url
+    in
+    let i = String.index_from u 8 '/' in
+    String.sub u i (String.length u - i)
+
+  let send (r : Http.request) : (Http.response, string) result =
+    Mutex.protect lock (fun () ->
+        incr counter;
+        let ok body = Ok { Http.status = 200; body } in
+        let p = path r.url in
+        match (r.meth, p, r.body) with
+        | "GET", "/v1/files", _ ->
+            ok
+              ("["
+              ^ String.concat "," (Hashtbl.fold (fun sn _ acc -> json sn :: acc) files [])
+              ^ "]")
+        | "POST", "/v1/upload", Http.Upload_file f ->
+            let sn = Printf.sprintf "F%04d.txt" !counter in
+            let name = Option.value (query_param r.url "originalName") ~default:"" in
+            Hashtbl.replace files sn
+              (name, Result.get_ok (Util.read_file f), float_of_int !counter);
+            Ok { Http.status = 201; body = json sn }
+        | "PUT", p, Http.Upload_file f when Util.starts_with ~prefix:"/v1/file/" p ->
+            let sn = String.sub p 9 (String.length p - 9) in
+            let name, _, _ = Hashtbl.find files sn in
+            Hashtbl.replace files sn
+              (name, Result.get_ok (Util.read_file f), float_of_int !counter);
+            ok (json sn)
+        | "DELETE", p, _ when Util.starts_with ~prefix:"/v1/file/" p ->
+            Hashtbl.remove files (String.sub p 9 (String.length p - 9));
+            ok "{}"
+        | "GET", p, _ when Util.starts_with ~prefix:"https://doggo.test/" r.url -> (
+            let sn = String.sub p 1 (String.length p - 1) in
+            match (Hashtbl.find_opt files sn, r.output) with
+            | Some (_, data, _), Http.To_file dest ->
+                Out_channel.with_open_bin dest (fun oc -> output_string oc data);
+                ok ""
+            | _ -> Ok { Http.status = 404; body = "" })
+        | _ -> Ok { Http.status = 404; body = {|{"message":"not found"}|} })
+end
+
+let test_s3_end_to_end () =
+  if Sys.win32 || Util.find_in_path "curl" = None then Alcotest.skip ()
+  else
+    let d = scratch_dir () in
+    with_env [ ("XDG_CACHE_HOME", d); ("XDG_STATE_HOME", d) ] (fun () ->
+        let creds = { Sigv4.access_key = "OSSITESTKEY"; secret_key = "s3cr3t/value+with=chars" } in
+        let api = Api.create ~base_url:"https://pat.test" ~send:Fake_pat.send ~token:"t" () in
+        let gw = Result.get_ok (S3.create ~bucket:"doggo" ~creds:(Some creds) ~ttl:0. api) in
+        let port = ref 0 and m = Mutex.create () and c = Condition.create () in
+        ignore
+          (Thread.create
+             (fun () ->
+               ignore
+                 (Httpd.serve ~addr:Unix.inet_addr_loopback ~port:0
+                    ~ready:(fun p -> Mutex.protect m (fun () -> port := p; Condition.signal c))
+                    (S3.handle gw)))
+             ());
+        Mutex.protect m (fun () -> while !port = 0 do Condition.wait c m done);
+        let base = Printf.sprintf "http://127.0.0.1:%d/doggo/" !port in
+        let curl ?(secret = creds.secret_key) ?(signed = true) args =
+          let auth =
+            if signed then [ "--aws-sigv4"; "aws:amz:us-east-1:s3"; "--user"; creds.access_key ^ ":" ^ secret ]
+            else []
+          in
+          match Util.run_capture "curl" ([ "-s"; "-w"; "\n%{http_code}" ] @ auth @ args) with
+          | Ok { stdout; _ } -> (
+              match String.rindex_opt stdout '\n' with
+              | Some i -> (String.sub stdout 0 i, String.sub stdout (i + 1) (String.length stdout - i - 1))
+              | None -> (stdout, ""))
+          | Error _ -> ("", "curl failed")
+        in
+        let body, code = curl [ "-X"; "PUT"; "-H"; "Content-Type: text/plain"; "--data-binary"; "hello world"; base ^ "notes/hello.txt" ] in
+        check_str "put" "200" code;
+        ignore body;
+        check_str "get" "hello world" (fst (curl [ base ^ "notes/hello.txt" ]));
+        check_str "range" "hello" (fst (curl [ "-H"; "Range: bytes=0-4"; base ^ "notes/hello.txt" ]));
+        let listing, _ = curl [ base ^ "?list-type=2&delimiter=/&prefix=notes/" ] in
+        check_bool "listed" true (Highlight.find_from listing 0 "<Key>notes/hello.txt</Key>" <> None);
+        let top, _ = curl [ base ^ "?list-type=2&delimiter=/" ] in
+        check_bool "common prefix" true (Highlight.find_from top 0 "<Prefix>notes/</Prefix>" <> None);
+        ignore (curl [ "-X"; "PUT"; "--data-binary"; "bye"; base ^ "notes/hello.txt" ]);
+        check_str "overwrite replaces in place" "bye" (fst (curl [ base ^ "notes/hello.txt" ]));
+        check_bool "one file upstream" true (Hashtbl.length Fake_pat.files = 1);
+        let _, code = curl [ "-X"; "PUT"; "-H"; "x-amz-copy-source: /doggo/notes/hello.txt"; base ^ "copy.txt" ] in
+        check_str "copy" "200" code;
+        check_str "copied" "bye" (fst (curl [ base ^ "copy.txt" ]));
+        (* multipart *)
+        let init, _ = curl [ "-X"; "POST"; base ^ "big.bin?uploads" ] in
+        let id = List.hd (S3.xml_values "UploadId" init) in
+        let part n data = curl [ "-X"; "PUT"; "--data-binary"; data; Printf.sprintf "%sbig.bin?partNumber=%d&uploadId=%s" base n id ] in
+        ignore (part 1 "abc");
+        ignore (part 2 "def");
+        let _, code =
+          curl [ "-X"; "POST"; "--data-binary";
+                 "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part><Part><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>";
+                 base ^ "big.bin?uploadId=" ^ id ]
+        in
+        check_str "complete" "200" code;
+        check_str "assembled" "abcdef" (fst (curl [ base ^ "big.bin" ]));
+        (* auth *)
+        check_str "unsigned is rejected" "403" (snd (curl ~signed:false [ base ^ "copy.txt" ]));
+        check_str "wrong secret is rejected" "403" (snd (curl ~secret:"nope" [ base ^ "copy.txt" ]));
+        (* delete *)
+        check_str "delete" "204" (snd (curl [ "-X"; "DELETE"; base ^ "copy.txt" ]));
+        check_str "gone" "404" (snd (curl [ base ^ "copy.txt" ])))
+[@@ocamlformat "disable"]
+
 let () =
   Random.self_init ();
   unsetenv "OSSICLI_AGE_IDENTITY";
@@ -626,6 +882,16 @@ let () =
         ] );
       ("skill", [ Alcotest.test_case "install" `Quick test_skill_install ]);
       ("web", [ Alcotest.test_case "login script" `Quick test_web_login_script ]);
+      ( "s3",
+        [
+          Alcotest.test_case "sha256" `Quick test_sha256;
+          Alcotest.test_case "sigv4 aws example" `Quick test_sigv4_aws_example;
+          Alcotest.test_case "paginate" `Quick test_s3_paginate;
+          Alcotest.test_case "ranges" `Quick test_s3_ranges;
+          Alcotest.test_case "keys" `Quick test_s3_keys;
+          Alcotest.test_case "aws-chunked" `Quick test_aws_chunked;
+          Alcotest.test_case "end to end" `Quick test_s3_end_to_end;
+        ] );
       ( "preview",
         [
           Alcotest.test_case "highlight" `Quick test_highlight;

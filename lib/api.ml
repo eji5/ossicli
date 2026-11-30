@@ -284,8 +284,10 @@ let known_domains = [ "doggo.ninja"; "ninja.dog" ]
 let download_prefix t (f : file) ~max_bytes =
   perform t ~auth:false ~follow_redirects:true ~max_body:max_bytes "GET" f.url
 
-let download ?progress t (f : file) ~dest =
-  let part = dest ^ ".part" in
+(* With [~atomic:false] the file is written in place (readers may watch it
+   grow) and removed on failure; otherwise it appears only once complete. *)
+let download ?progress ?(atomic = true) t (f : file) ~dest =
+  let part = if atomic then dest ^ ".part" else dest in
   let cleanup () = try Sys.remove part with Sys_error _ -> () in
   match
     perform t ~auth:false ?progress ~follow_redirects:true ~output:(Http.To_file part)
@@ -294,6 +296,7 @@ let download ?progress t (f : file) ~dest =
   | Error e ->
       cleanup ();
       Error e
+  | Ok _ when not atomic -> Ok ()
   | Ok _ -> (
       match Sys.rename part dest with
       | () -> Ok ()

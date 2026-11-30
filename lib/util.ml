@@ -25,6 +25,23 @@ let ends_with ~suffix s =
   let ls = String.length s and lx = String.length suffix in
   ls >= lx && String.sub s (ls - lx) lx = suffix
 
+let replace_all ~sub ~by s =
+  let n = String.length s and m = String.length sub in
+  if m = 0 then s
+  else
+    let b = Buffer.create n in
+    let rec go i =
+      if i > n - m then Buffer.add_string b (String.sub s i (n - i))
+      else if String.sub s i m = sub then (
+        Buffer.add_string b by;
+        go (i + m))
+      else (
+        Buffer.add_char b s.[i];
+        go (i + 1))
+    in
+    go 0;
+    Buffer.contents b
+
 let expand_tilde p =
   if p = "~" then home ()
   else if starts_with ~prefix:"~/" p || (Sys.win32 && starts_with ~prefix:"~\\" p) then
@@ -122,6 +139,43 @@ let iso8601_of_ms ms =
   Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ" (t.tm_year + 1900) (t.tm_mon + 1)
     t.tm_mday t.tm_hour t.tm_min t.tm_sec
 
+(* Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant). *)
+let days_from_civil y m d =
+  let y = if m <= 2 then y - 1 else y in
+  let era = (if y >= 0 then y else y - 399) / 400 in
+  let yoe = y - (era * 400) in
+  let mp = (m + 9) mod 12 in
+  let doy = (((153 * mp) + 2) / 5) + d - 1 in
+  let doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy in
+  (era * 146097) + doe - 719468
+
+(* "20130524T000000Z" (as used by AWS SigV4) -> seconds since the epoch. *)
+let iso_basic_to_epoch s =
+  try
+    Scanf.sscanf s "%4d%2d%2dT%2d%2d%2dZ%!" (fun y mo d h mi se ->
+        Some
+          (float_of_int ((days_from_civil y mo d * 86400) + (h * 3600) + (mi * 60) + se)))
+  with Scanf.Scan_failure _ | Failure _ | End_of_file -> None
+
+(* RFC 7231 date, e.g. "Mon, 30 Nov 2026 06:12:00 GMT". *)
+let http_date t =
+  let tm = Unix.gmtime t in
+  let days = [| "Sun"; "Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat" |] in
+  let months =
+    [|
+      "Jan"; "Feb"; "Mar"; "Apr"; "May"; "Jun"; "Jul"; "Aug"; "Sep"; "Oct"; "Nov"; "Dec";
+    |]
+  in
+  Printf.sprintf "%s, %02d %s %04d %02d:%02d:%02d GMT" days.(tm.tm_wday) tm.tm_mday
+    months.(tm.tm_mon) (tm.tm_year + 1900) tm.tm_hour tm.tm_min tm.tm_sec
+
+(* ISO 8601 with milliseconds, as S3 XML uses: "2026-11-30T06:12:00.000Z". *)
+let iso8601_ms t =
+  let tm = Unix.gmtime t in
+  Printf.sprintf "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ" (tm.tm_year + 1900) (tm.tm_mon + 1)
+    tm.tm_mday tm.tm_hour tm.tm_min tm.tm_sec
+    (int_of_float ((t -. Float.of_int (int_of_float t)) *. 1000.))
+
 let local_date_of_ms ms =
   let t = Unix.localtime (ms /. 1000.) in
   Printf.sprintf "%04d-%02d-%02d %02d:%02d" (t.tm_year + 1900) (t.tm_mon + 1) t.tm_mday
@@ -210,6 +264,21 @@ let with_temp_file ?(suffix = "") contents f =
     (fun () ->
       Out_channel.with_open_bin path (fun oc -> Out_channel.output_string oc contents);
       f path)
+
+let random_bytes n =
+  match
+    In_channel.with_open_bin "/dev/urandom" (fun ic ->
+        In_channel.really_input_string ic n)
+  with
+  | Some s -> s
+  | None | (exception Sys_error _) ->
+      (* Windows: the runtime's self-initialised generator (seeded from the OS). *)
+      let st = Random.State.make_self_init () in
+      String.init n (fun _ -> Char.chr (Random.State.int st 256))
+
+let random_token ?(alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") n =
+  let bytes = random_bytes n in
+  String.init n (fun i -> alphabet.[Char.code bytes.[i] mod String.length alphabet])
 
 (* ---------- Base64 (RFC 4648) ---------- *)
 

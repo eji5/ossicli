@@ -8,6 +8,7 @@ OCaml. One binary, three modes:
 | **TUI** | `ossicli` | browsing and previewing files (images, highlighted code, media info), uploading by drag and drop, copying links |
 | **CLI** | `ossicli upload FILE`, `ossicli list`, … | scripts and quick one-offs, with `--json` everywhere |
 | **MCP** | `ossicli mcp` | AI agents (Claude Code, Claude Desktop, any MCP client) |
+| **S3** | `ossicli s3` | S3 tools: rclone (including FUSE mounts), aws-cli, s3fs, SDKs |
 
 Inspired by [bone](https://github.com/doggo-ninja/bone), the macOS GUI client.
 
@@ -256,6 +257,54 @@ ossicli skill                        # print it
 
 With Home Manager, use `programs.ossicli.skill.agents = [ "claude" "codex" "agy" ];`.
 
+## S3 gateway
+
+`ossicli s3` runs a local S3-compatible endpoint backed by doggo.ninja, so anything
+that speaks S3 can use your files. In particular, `rclone mount` turns it into a
+FUSE filesystem, and `rclone serve webdav|sftp|ftp` can re-export it.
+
+```sh
+ossicli s3                       # http://127.0.0.1:9000, bucket "doggo"
+ossicli s3 credentials           # keys plus ready-to-paste rclone / aws / s3fs / mount-s3 setup
+
+rclone config create doggo s3 provider=Other endpoint=http://127.0.0.1:9000 \
+    access_key_id=… secret_access_key=… force_path_style=true no_check_bucket=true
+rclone mount doggo:doggo ~/doggo --vfs-cache-mode writes
+aws --endpoint-url http://127.0.0.1:9000 s3 ls s3://doggo/
+```
+
+How doggo.ninja maps onto S3:
+
+- **One bucket, keyed by file name.** Object keys are the files' original names, and
+  `/` in a name acts as a directory (`aws s3 ls`, `rclone lsd`). When several files
+  share a name, the newest gets it and older ones appear as `name (shortName).ext`.
+- **Overwriting keeps the URL.** Writing to an existing key replaces the file in
+  place. Writing a new key uploads a new file. Copies and renames upload a new file
+  with a new URL, because Pat has no server-side copy or rename yet.
+- **Everything you write is public**, just like any other upload.
+- **Reads go through a cache.** The file host ignores HTTP Range requests, so the
+  gateway downloads each file once into `~/.cache/ossicli/s3` and serves ranged and
+  concurrent reads from it, starting as soon as the bytes arrive.
+- **Local state.** Pat stores no checksums or custom metadata, so ETags (MD5) and
+  `x-amz-meta-*` (such as rclone's modification times) of objects written through the
+  gateway are kept in `~/.local/state/ossicli/s3-state.json`. Other objects get a
+  stable multipart-style ETag that clients don't treat as an MD5. Every object also
+  carries `x-amz-meta-doggo-url` with its public link.
+- **Empty directories** (`mkdir` through a mount) last only while the gateway runs.
+
+Requests are authenticated with AWS Signature V4 (headers or presigned URLs). The
+credentials are generated on first use and stored in
+`~/.config/ossicli/s3-credentials.json` (mode 600). You can also set
+`OSSICLI_S3_ACCESS_KEY`/`OSSICLI_S3_SECRET_KEY`. `--read-only` rejects writes, and
+`--no-auth` (loopback only) accepts unsigned requests, but then any local process
+could use your token. Supported operations: list buckets and objects (v1 and v2,
+delimiters, paging), head, get (ranges), put, copy, delete, batch delete and
+multipart uploads.
+
+With Home Manager, `programs.ossicli.s3.enable = true;` runs the gateway in the
+background (a launchd agent on macOS, a systemd user service on Linux), with
+`listen`, `bucket`, `readOnly` and `extraArgs` options.
+
 ## Environment
 
 | Variable | Purpose |
@@ -267,6 +316,7 @@ With Home Manager, use `programs.ossicli.skill.agents = [ "claude" "codex" "agy"
 | `OSSICLI_API_URL` | API base URL (default `https://pat.doggo.ninja`) |
 | `OSSICLI_CURL`, `OSSICLI_AGE` | curl / age executables |
 | `OSSICLI_GRAPHICS` | TUI image previews: `kitty` or `blocks` (auto-detected) |
+| `OSSICLI_S3_ACCESS_KEY`, `OSSICLI_S3_SECRET_KEY` | S3 gateway credentials (instead of the generated ones) |
 | `NO_COLOR` | disable colors |
 
 ## How it works
