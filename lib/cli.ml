@@ -1123,6 +1123,16 @@ let s3_serve_term =
     Arg.(
       value & flag & info [ "read-only" ] ~doc:"Reject uploads, overwrites and deletes.")
   in
+  let ignore_macos_metadata =
+    Arg.(
+      value & flag
+      & info [ "ignore-macos-metadata" ]
+          ~doc:
+            "Accept writes of the metadata files macOS puts on mounted volumes ($(b,._*) \
+             AppleDouble files, $(b,.DS_Store), $(b,.Trashes) and the like) without \
+             uploading them. Use this when the bucket is mounted in Finder, where each \
+             of them would otherwise become a public file.")
+  in
   let ttl =
     Arg.(
       value & opt float 15.
@@ -1131,7 +1141,7 @@ let s3_serve_term =
             "How long a listing of your files is reused before asking doggo.ninja again.")
   in
   let quiet = Arg.(value & flag & info [ "q"; "quiet" ] ~doc:"Don't log requests.") in
-  let run listen bucket no_auth read_only ttl quiet =
+  let run listen bucket no_auth read_only ignore_macos_metadata ttl quiet =
     match Httpd.parse_listen listen with
     | Error e -> report_error e
     | Ok (addr, port) when no_auth && not (Httpd.is_loopback addr) ->
@@ -1150,7 +1160,9 @@ let s3_serve_term =
                   if quiet then None
                   else Some (fun line -> prerr_endline (paint "2" line))
                 in
-                match S3.create ?log ~read_only ~ttl ~bucket ~creds api with
+                match
+                  S3.create ?log ~read_only ~ignore_macos_metadata ~ttl ~bucket ~creds api
+                with
                 | Error e -> report_error e
                 | Ok gw -> (
                     ignore (Thread.create S3.prune gw);
@@ -1161,8 +1173,10 @@ let s3_serve_term =
                              (Unix.string_of_inet_addr addr)
                              actual_port)
                       in
-                      ok "S3 gateway for doggo.ninja at %s (bucket %S%s)" endpoint bucket
-                        (if read_only then ", read-only" else "");
+                      ok "S3 gateway for doggo.ninja at %s (bucket %S%s%s)" endpoint
+                        bucket
+                        (if read_only then ", read-only" else "")
+                        (if ignore_macos_metadata then ", ignoring macOS metadata" else "");
                       (match creds with
                       | Some c ->
                           info
@@ -1180,7 +1194,9 @@ let s3_serve_term =
                     | Ok () -> exit_ok
                     | Error e -> report_error e)))
   in
-  Term.(const run $ listen_arg $ bucket_arg $ no_auth $ read_only $ ttl $ quiet)
+  Term.(
+    const run $ listen_arg $ bucket_arg $ no_auth $ read_only $ ignore_macos_metadata
+    $ ttl $ quiet)
 
 let s3_serve_cmd =
   Cmd.v

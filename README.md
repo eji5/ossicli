@@ -295,7 +295,11 @@ How doggo.ninja maps onto S3:
 Requests are authenticated with AWS Signature V4 (headers or presigned URLs). The
 credentials are generated on first use and stored in
 `~/.config/ossicli/s3-credentials.json` (mode 600). You can also set
-`OSSICLI_S3_ACCESS_KEY`/`OSSICLI_S3_SECRET_KEY`. `--read-only` rejects writes, and
+`OSSICLI_S3_ACCESS_KEY`/`OSSICLI_S3_SECRET_KEY`. `--read-only` rejects writes,
+`--ignore-macos-metadata` accepts but never uploads the files macOS puts on mounted
+volumes (`._*` AppleDouble files, `.DS_Store`, `.Trashes`, …; use it when the bucket
+is mounted in Finder, where each would otherwise become a public file, and give the
+rclone remote `no_head=true` so rclone doesn't look for the dropped files), and
 `--no-auth` (loopback only) accepts unsigned requests, but then any local process
 could use your token. Supported operations: list buckets and objects (v1 and v2,
 delimiters, paging), head, get (ranges), put, copy, delete, batch delete and

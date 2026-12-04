@@ -783,7 +783,10 @@ let test_s3_end_to_end () =
     with_env [ ("XDG_CACHE_HOME", d); ("XDG_STATE_HOME", d) ] (fun () ->
         let creds = { Sigv4.access_key = "OSSITESTKEY"; secret_key = "s3cr3t/value+with=chars" } in
         let api = Api.create ~base_url:"https://pat.test" ~send:Fake_pat.send ~token:"t" () in
-        let gw = Result.get_ok (S3.create ~bucket:"doggo" ~creds:(Some creds) ~ttl:0. api) in
+        let gw =
+          Result.get_ok
+            (S3.create ~bucket:"doggo" ~creds:(Some creds) ~ignore_macos_metadata:true ~ttl:0. api)
+        in
         let port = ref 0 and m = Mutex.create () and c = Condition.create () in
         ignore
           (Thread.create
@@ -838,6 +841,17 @@ let test_s3_end_to_end () =
         (* auth *)
         check_str "unsigned is rejected" "403" (snd (curl ~signed:false [ base ^ "copy.txt" ]));
         check_str "wrong secret is rejected" "403" (snd (curl ~secret:"nope" [ base ^ "copy.txt" ]));
+        (* macOS metadata is accepted but never uploaded *)
+        let upstream = Hashtbl.length Fake_pat.files in
+        check_str "appledouble put" "200" (snd (curl [ "-X"; "PUT"; "--data-binary"; "xattrs"; base ^ "notes/._hello.txt" ]));
+        check_str "ds_store put" "200" (snd (curl [ "-X"; "PUT"; "--data-binary"; "x"; base ^ ".DS_Store" ]));
+        check_str "trashes put" "200" (snd (curl [ "-X"; "PUT"; "--data-binary"; "x"; base ^ ".Trashes/501/a.txt" ]));
+        check_str "metadata copy" "200" (snd (curl [ "-X"; "PUT"; "-H"; "x-amz-copy-source: /doggo/notes/hello.txt"; base ^ "._copy.txt" ]));
+        check_bool "nothing uploaded" true (Hashtbl.length Fake_pat.files = upstream);
+        check_str "appledouble absent" "404" (snd (curl [ base ^ "notes/._hello.txt" ]));
+        check_bool "lookalike still uploaded" true
+          (snd (curl [ "-X"; "PUT"; "--data-binary"; "x"; base ^ "notes/_hello.DS_Store.txt" ]) = "200"
+           && Hashtbl.length Fake_pat.files = upstream + 1);
         (* delete *)
         check_str "delete" "204" (snd (curl [ "-X"; "DELETE"; base ^ "copy.txt" ]));
         check_str "gone" "404" (snd (curl [ base ^ "copy.txt" ])))

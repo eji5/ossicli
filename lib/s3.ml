@@ -38,6 +38,7 @@ type t = {
   bucket : string;
   creds : Sigv4.credentials option;
   read_only : bool;
+  ignore_macos_metadata : bool;
   ttl : float;
   log : (string -> unit) option;
   lock : Mutex.t;
@@ -890,6 +891,46 @@ let not_implemented r what =
 
 let writes_allowed t r f = if t.read_only then Ok (read_only_error r) else f ()
 
+(* Metadata macOS writes onto any volume it can: AppleDouble "._name"
+   companions holding extended attributes (such as the quarantine flag on
+   downloads), Finder's .DS_Store, and volume housekeeping directories.
+   Through a mounted bucket, each would become a public upload. *)
+let macos_metadata key =
+  let segments = String.split_on_char '/' key in
+  let base = List.fold_left (fun _ s -> s) "" segments in
+  Util.starts_with ~prefix:"._" base
+  || List.mem base [ ".DS_Store"; ".localized"; ".apdisk" ]
+  || List.exists
+       (fun s ->
+         List.mem s
+           [
+             ".Spotlight-V100";
+             ".Trashes";
+             ".fseventsd";
+             ".TemporaryItems";
+             ".DocumentRevisions-V100";
+           ])
+       segments
+
+(* With --ignore-macos-metadata, writes to such keys succeed without uploading
+   anything: the objects never exist, and clients (an rclone mount, say) don't
+   keep retrying them as they would after an error. *)
+let discard_put t r =
+  let* tmp = Result.map_error (fun e -> Api.Network e) (spool_file t) in
+  let _size = Httpd.body_to_file r tmp in
+  let etag = quoted_md5 tmp in
+  Sys.remove tmp;
+  Ok (Httpd.respond r ~status:200 ~headers:[ ("ETag", etag) ] ())
+
+let discard_copy r =
+  xml_ok r
+    (doc "CopyObjectResult"
+       [
+         el "LastModified" (Util.iso8601_ms (Unix.gettimeofday ())); el "ETag" empty_etag;
+       ])
+
+let ignored t key = t.ignore_macos_metadata && macos_metadata key
+
 let dispatch t (r : Httpd.request) =
   let params = Sigv4.parse_query r.query in
   let has k = List.mem_assoc k params and p k = List.assoc_opt k params in
@@ -926,7 +967,9 @@ let dispatch t (r : Httpd.request) =
       | "PUT", _, k ->
           writes_allowed t r (fun () ->
               match Httpd.header r "x-amz-copy-source" with
+              | Some _ when ignored t k -> Ok (discard_copy r)
               | Some src -> copy_object t r ~src ~key:k
+              | None when ignored t k -> discard_put t r
               | None -> put_object t r k)
       | "POST", _, k when has "uploads" -> writes_allowed t r (fun () -> Ok (create_upload t r k))
       | "POST", _, _ when has "uploadId" ->
@@ -965,7 +1008,8 @@ let state_home () =
 let cache_home () =
   match Util.getenv "XDG_CACHE_HOME" with Some d -> d | None -> Util.home () // ".cache"
 
-let create ?log ?(read_only = false) ?(ttl = 15.) ~bucket ~creds api =
+let create ?log ?(read_only = false) ?(ignore_macos_metadata = false) ?(ttl = 15.) ~bucket
+    ~creds api =
   let cache_dir = cache_home () // "ossicli" // "s3" in
   let state_dir = state_home () // "ossicli" in
   let state_path = state_dir // "s3-state.json" in
@@ -978,7 +1022,7 @@ let create ?log ?(read_only = false) ?(ttl = 15.) ~bucket ~creds api =
   in
   Ok
     {
-      api; bucket; creds; read_only; ttl; log; lock = Mutex.create ();
+      api; bucket; creds; read_only; ignore_macos_metadata; ttl; log; lock = Mutex.create ();
       index = Hashtbl.create 16; sorted = None; loaded_at = neg_infinity;
       dirs = Hashtbl.create 16; downloads = Hashtbl.create 8; uploads = Hashtbl.create 8;
       state; cache_dir; spool_dir = cache_dir // "spool"; state_path;
