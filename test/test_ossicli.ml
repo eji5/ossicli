@@ -103,6 +103,8 @@ let test_curl_config () =
   check_bool "token header quoted" true
     (has {|header = "Authorization: Bearer abc\"def"|});
   check_bool "upload file" true (has {|upload-file = "/tmp/my \"file\".png"|});
+  check_bool "upload content type" true
+    (has {|header = "Content-Type: application/octet-stream"|});
   check_bool "method" true (has {|request = "POST"|});
   check_bool "status write-out" true (has {|write-out = "\n%{http_code}"|});
   (match Http.validate (Http.make ~headers:[ ("X", "a\nb") ] "GET" "https://x") with

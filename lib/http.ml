@@ -84,6 +84,9 @@ let config_of_request (r : request) =
       opt "data-raw" s
   | Upload_file path ->
       opt "header" "Expect:";
+      (* Pat rejects uploads (415) unless they're declared as raw bytes; the
+         real type goes in the mimeType query parameter. *)
+      opt "header" "Content-Type: application/octet-stream";
       opt "upload-file" path);
   List.iter (fun (k, v) -> opt k v) r.extra;
   (match r.max_body with
